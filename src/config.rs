@@ -3,8 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const BGE_QUERY_PREFIX_ZH: &str = "为这个句子生成表示以用于检索相关文章：";
-pub const BGE_QUERY_PREFIX_EN: &str =
-    "Represent this sentence for searching relevant passages: ";
+pub const BGE_QUERY_PREFIX_EN: &str = "Represent this sentence for searching relevant passages: ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InputType {
@@ -49,7 +48,11 @@ const CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         id: "bge-small-zh",
         hf_id: "BAAI/bge-small-zh-v1.5",
-        aliases: &["bge-small-zh", "bge-small-zh-v1.5", "BAAI/bge-small-zh-v1.5"],
+        aliases: &[
+            "bge-small-zh",
+            "bge-small-zh-v1.5",
+            "BAAI/bge-small-zh-v1.5",
+        ],
         task: ModelTask::Embed,
         dim: Some(512),
         prefix: PrefixKind::BgeZh,
@@ -57,7 +60,11 @@ const CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         id: "bge-small-en",
         hf_id: "BAAI/bge-small-en-v1.5",
-        aliases: &["bge-small-en", "bge-small-en-v1.5", "BAAI/bge-small-en-v1.5"],
+        aliases: &[
+            "bge-small-en",
+            "bge-small-en-v1.5",
+            "BAAI/bge-small-en-v1.5",
+        ],
         task: ModelTask::Embed,
         dim: Some(384),
         prefix: PrefixKind::BgeEn,
@@ -65,7 +72,11 @@ const CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         id: "bge-large-zh",
         hf_id: "BAAI/bge-large-zh-v1.5",
-        aliases: &["bge-large-zh", "bge-large-zh-v1.5", "BAAI/bge-large-zh-v1.5"],
+        aliases: &[
+            "bge-large-zh",
+            "bge-large-zh-v1.5",
+            "BAAI/bge-large-zh-v1.5",
+        ],
         task: ModelTask::Embed,
         dim: Some(1024),
         prefix: PrefixKind::BgeZh,
@@ -149,11 +160,15 @@ fn onnx_in(root: &Path) -> Option<PathBuf> {
 }
 
 pub fn models_dir_beside_executable(exe: &Path) -> PathBuf {
-    exe.parent().unwrap_or_else(|| Path::new(".")).join("models")
+    exe.parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("models")
 }
 
 pub fn current_executable_models_dir() -> Option<PathBuf> {
-    std::env::current_exe().ok().map(|exe| models_dir_beside_executable(&exe))
+    std::env::current_exe()
+        .ok()
+        .map(|exe| models_dir_beside_executable(&exe))
 }
 
 #[derive(Clone, Debug)]
@@ -196,7 +211,9 @@ impl ModelSource {
 }
 
 fn prefix_for_local_name(name: &str) -> PrefixKind {
-    find_catalog(name).map(|entry| entry.prefix).unwrap_or(PrefixKind::None)
+    find_catalog(name)
+        .map(|entry| entry.prefix)
+        .unwrap_or(PrefixKind::None)
 }
 
 pub fn resolve_model(
@@ -214,7 +231,9 @@ pub fn resolve_model(
 }
 
 fn find_local(dir: &Path, name: &str) -> Option<LocalModel> {
-    scan_models_dir(dir).into_iter().find(|model| model.name == name)
+    scan_models_dir(dir)
+        .into_iter()
+        .find(|model| model.name == name)
 }
 
 pub fn list_model_names(explicit_dir: Option<&Path>, exe_models: Option<&Path>) -> Vec<String> {
@@ -278,7 +297,9 @@ impl Default for ServiceConfig {
 }
 
 pub fn parallelism() -> usize {
-    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
 }
 
 impl ServiceConfig {
@@ -311,7 +332,10 @@ mod tests {
         assert_eq!(zh.id, "bge-small-zh");
         assert_eq!(zh.dim, Some(512));
         assert_eq!(zh.prefix, PrefixKind::BgeZh);
-        assert_eq!(find_catalog("bge-reranker-base").unwrap().task, ModelTask::Rerank);
+        assert_eq!(
+            find_catalog("bge-reranker-base").unwrap().task,
+            ModelTask::Rerank
+        );
         assert!(find_catalog("missing").is_none());
     }
 
@@ -344,7 +368,10 @@ mod tests {
         assert_eq!(names[0], "bge-small-zh");
         assert!(names.iter().any(|name| name == "local-only"));
         assert!(names.iter().any(|name| name == "bge-large-zh"));
-        assert_eq!(names.iter().filter(|name| *name == "bge-small-zh").count(), 1);
+        assert_eq!(
+            names.iter().filter(|name| *name == "bge-small-zh").count(),
+            1
+        );
 
         let beside_exe = models_dir_beside_executable(Path::new("dist/rust-embed-engine"));
         assert_eq!(beside_exe, PathBuf::from("dist/models"));

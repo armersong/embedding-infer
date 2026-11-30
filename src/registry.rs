@@ -56,7 +56,10 @@ impl Registry {
     }
 
     pub fn list_names(&self) -> Vec<String> {
-        list_model_names(self.config.models_dir.as_deref(), self.exe_models.as_deref())
+        list_model_names(
+            self.config.models_dir.as_deref(),
+            self.exe_models.as_deref(),
+        )
     }
 
     pub fn residents(&self) -> Vec<Resident> {
@@ -89,7 +92,12 @@ impl Registry {
         Ok(())
     }
 
-    pub fn embed(&self, model: &str, texts: &[String], input_type: InputType) -> Result<Vec<Vec<f32>>> {
+    pub fn embed(
+        &self,
+        model: &str,
+        texts: &[String],
+        input_type: InputType,
+    ) -> Result<Vec<Vec<f32>>> {
         let source = self.resolve(model)?;
         let prefixed: Vec<String> = texts
             .iter()
@@ -124,25 +132,33 @@ impl Registry {
         let mut kept = Vec::new();
         for slot in loaded.drain(..) {
             if now.saturating_duration_since(slot.last_used) >= keep {
-                expired.push(slot.worker);
+                expired.push((slot.name, slot.worker));
             } else {
                 kept.push(slot);
             }
         }
         *loaded = kept;
         drop(loaded);
-        for mut worker in expired {
+        for (name, mut worker) in expired {
+            tracing::info!(model = %name, reason = "idle", "unloading model");
             worker.shutdown();
         }
     }
 
     fn resolve(&self, model: &str) -> Result<ModelSource> {
-        resolve_model(model, self.config.models_dir.as_deref(), self.exe_models.as_deref())
-            .ok_or_else(|| Error::NotFound(model.into()))
+        resolve_model(
+            model,
+            self.config.models_dir.as_deref(),
+            self.exe_models.as_deref(),
+        )
+        .ok_or_else(|| Error::NotFound(model.into()))
     }
 
     fn prepare(&self, model: &str) -> Result<()> {
-        let source = self.resolve(model)?;
+        let source = self.resolve(model).map_err(|err| {
+            tracing::error!(model, error = %err, "model load failed");
+            err
+        })?;
         self.prepare_source(model, &source).map(|_| ())
     }
 
@@ -150,7 +166,10 @@ impl Registry {
         let mut loaded = self.loaded.lock().unwrap_or_else(|err| err.into_inner());
         if let Some(slot) = loaded.iter_mut().find(|slot| slot.name == model) {
             slot.last_used = Instant::now();
-            return Ok(WorkerLease { guard: loaded, name: model.to_owned() });
+            return Ok(WorkerLease {
+                guard: loaded,
+                name: model.to_owned(),
+            });
         }
         self.make_room(&mut loaded)?;
         let engine = (self.factory)(source, self.config.intra_threads)?;
@@ -164,7 +183,10 @@ impl Registry {
             ),
             last_used: Instant::now(),
         });
-        Ok(WorkerLease { guard: loaded, name: model.to_owned() })
+        Ok(WorkerLease {
+            guard: loaded,
+            name: model.to_owned(),
+        })
     }
 
     fn make_room(&self, loaded: &mut Vec<Slot>) -> Result<()> {
@@ -180,10 +202,17 @@ impl Registry {
             let Some(index) = oldest else {
                 break;
             };
+            let reason = if loaded.len() >= self.config.max_loaded_models {
+                "capacity"
+            } else {
+                "thread_budget"
+            };
             let mut slot = loaded.remove(index);
+            tracing::info!(model = %slot.name, reason, "unloading model");
             slot.worker.shutdown();
         }
         if !self.config.thread_budget_ok(loaded.len() + 1) && !loaded.is_empty() {
+            tracing::warn!(resident = loaded.len(), "cannot load model: thread budget");
             return Err(Error::Busy);
         }
         Ok(())
@@ -204,7 +233,10 @@ impl WorkerLease<'_> {
             .ok_or_else(|| Error::Inference("model disappeared".into()))
     }
 
-    fn embed(&self, texts: Vec<String>) -> Result<tokio::sync::oneshot::Receiver<Result<Vec<Vec<f32>>>>> {
+    fn embed(
+        &self,
+        texts: Vec<String>,
+    ) -> Result<tokio::sync::oneshot::Receiver<Result<Vec<Vec<f32>>>>> {
         self.worker()?.embed(texts)
     }
 
@@ -224,7 +256,12 @@ mod tests {
     use std::fs;
     use std::time::Duration;
 
-    fn registry(explicit: Option<PathBuf>, exe: Option<PathBuf>, max_loaded: usize, keep_alive: Duration) -> Registry {
+    fn registry(
+        explicit: Option<PathBuf>,
+        exe: Option<PathBuf>,
+        max_loaded: usize,
+        keep_alive: Duration,
+    ) -> Registry {
         Registry::with_factory(
             ServiceConfig {
                 models_dir: explicit,
@@ -245,7 +282,14 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let explicit = root.join("explicit");
         fs::create_dir_all(explicit.join("bge-small-zh").join("onnx")).unwrap();
-        fs::write(explicit.join("bge-small-zh").join("onnx").join("model.onnx"), b"x").unwrap();
+        fs::write(
+            explicit
+                .join("bge-small-zh")
+                .join("onnx")
+                .join("model.onnx"),
+            b"x",
+        )
+        .unwrap();
         fs::write(explicit.join("bge-small-zh").join("tokenizer.json"), b"{}").unwrap();
         let registry = registry(Some(explicit), None, 2, Duration::from_secs(60));
         let passage = registry
@@ -256,16 +300,27 @@ mod tests {
             .unwrap();
         assert_eq!(passage[0].len(), 8);
         assert_ne!(passage, query);
-        assert!(registry.list_names().iter().any(|name| name == "bge-small-zh"));
+        assert!(registry
+            .list_names()
+            .iter()
+            .any(|name| name == "bge-small-zh"));
         fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn registry_evicts_and_reaps_idle_models() {
         let registry = registry(None, None, 1, Duration::from_millis(20));
-        registry.embed("bge-small-en", &["a".into()], InputType::Passage).unwrap();
-        registry.embed("bge-large-zh", &["b".into()], InputType::Passage).unwrap();
-        let names: Vec<_> = registry.residents().into_iter().map(|item| item.name).collect();
+        registry
+            .embed("bge-small-en", &["a".into()], InputType::Passage)
+            .unwrap();
+        registry
+            .embed("bge-large-zh", &["b".into()], InputType::Passage)
+            .unwrap();
+        let names: Vec<_> = registry
+            .residents()
+            .into_iter()
+            .map(|item| item.name)
+            .collect();
         assert_eq!(names, vec!["bge-large-zh".to_owned()]);
         std::thread::sleep(Duration::from_millis(30));
         registry.reap();

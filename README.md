@@ -89,6 +89,8 @@ curl http://127.0.0.1:11435/v1/models
 
 默认只听 `127.0.0.1:11435`，没有鉴权。其他机器访问时把 `--host` 改成 `0.0.0.0`。最多常驻 2 个模型，空闲 600 秒卸载。`ps` 连接已经启动的 `serve` 读取 `api/ps`；端口不是默认值时加上同样的 `--host` 和 `--port`。
 
+运行日志写到 stderr，不进 stdout。默认 `warn,rust_embed_engine=info`。`RUST_LOG=debug` 会多打批大小；`RUST_LOG=rust_embed_engine=debug` 只打开本服务的 debug。健康检查和模型列表不打请求日志。
+
 ONNX 会话线程数由 fastembed 按机器并行度设置。`intra_threads` 只用来限制本进程同时常驻的模型槽位。
 
 ## 给其他 agent

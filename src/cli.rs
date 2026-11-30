@@ -9,7 +9,10 @@ use crate::error::Result;
 use crate::server::{embed_blocking, serve, App};
 
 #[derive(Debug, Parser)]
-#[command(name = "rust-embed-engine", about = "Small embedding and rerank service")]
+#[command(
+    name = "rust-embed-engine",
+    about = "Small embedding and rerank service"
+)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -59,7 +62,9 @@ pub enum Command {
 }
 
 pub fn run() -> Result<()> {
-    match Cli::parse().command {
+    let command = Cli::parse().command;
+    crate::logging::init();
+    match command {
         Command::Serve {
             host,
             port,
@@ -68,7 +73,14 @@ pub fn run() -> Result<()> {
             max_loaded_models,
             models_dir,
         } => {
-            let config = configured(host, port, preload, keep_alive, max_loaded_models, models_dir);
+            let config = configured(
+                host,
+                port,
+                preload,
+                keep_alive,
+                max_loaded_models,
+                models_dir,
+            );
             let app = std::sync::Arc::new(App::production(config));
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -82,7 +94,10 @@ pub fn run() -> Result<()> {
                 config.models_dir.as_deref(),
                 crate::config::current_executable_models_dir().as_deref(),
             )
-            .ok_or_else(|| crate::error::Error::NotFound(model.clone()))?;
+            .ok_or_else(|| {
+                tracing::error!(model = %model, "model not found");
+                crate::error::Error::NotFound(model.clone())
+            })?;
             fastembed_factory(&source, config.intra_threads)?;
             println!("pulled {model}");
             Ok(())
@@ -119,12 +134,18 @@ pub fn run() -> Result<()> {
             input_type,
             models_dir,
         } => {
-            let kind = InputType::parse(&input_type)
-                .ok_or_else(|| crate::error::Error::Invalid(format!("unknown input_type {input_type}")))?;
+            let kind = InputType::parse(&input_type).ok_or_else(|| {
+                let err = crate::error::Error::Invalid(format!("unknown input_type {input_type}"));
+                tracing::warn!(op = "cli", model = %model, error = %err, "request rejected");
+                err
+            })?;
             let config = configured(String::new(), 0, Vec::new(), 600, 1, models_dir);
             let app = App::production(config);
             let vectors = embed_blocking(&app, &model, &[text], kind)?;
-            println!("{}", serde_json::to_string(&vectors[0]).unwrap_or_else(|_| "[]".into()));
+            println!(
+                "{}",
+                serde_json::to_string(&vectors[0]).unwrap_or_else(|_| "[]".into())
+            );
             Ok(())
         }
     }
@@ -163,7 +184,11 @@ fn configured(
         } else {
             host
         },
-        port: if port == 0 { ServiceConfig::default().port } else { port },
+        port: if port == 0 {
+            ServiceConfig::default().port
+        } else {
+            port
+        },
         preload,
         keep_alive: Duration::from_secs(keep_alive),
         max_loaded_models,

@@ -26,25 +26,56 @@ impl ModelEngine for DeterministicEngine {
         if self.task != ModelTask::Embed {
             return Err(Error::Invalid("model is a reranker".into()));
         }
-        Ok(texts.iter().map(|text| hash_embedding(text, self.dim)).collect())
+        Ok(texts
+            .iter()
+            .map(|text| hash_embedding(text, self.dim))
+            .collect())
     }
 
     fn rerank(&mut self, query: &str, documents: &[String]) -> Result<Vec<f32>> {
         if self.task != ModelTask::Rerank {
             return Err(Error::Invalid("model is an embedder".into()));
         }
-        Ok(documents.iter().map(|doc| overlap_score(query, doc)).collect())
+        Ok(documents
+            .iter()
+            .map(|doc| overlap_score(query, doc))
+            .collect())
     }
 }
 
-pub fn deterministic_factory(source: &ModelSource, _intra_threads: usize) -> Result<Box<dyn ModelEngine>> {
+pub fn deterministic_factory(
+    source: &ModelSource,
+    _intra_threads: usize,
+) -> Result<Box<dyn ModelEngine>> {
     Ok(Box::new(DeterministicEngine {
         dim: source.dim().unwrap_or(8),
         task: source.task(),
     }))
 }
 
-pub fn fastembed_factory(source: &ModelSource, intra_threads: usize) -> Result<Box<dyn ModelEngine>> {
+pub fn fastembed_factory(
+    source: &ModelSource,
+    intra_threads: usize,
+) -> Result<Box<dyn ModelEngine>> {
+    let model = source.name().to_owned();
+    let origin = match source {
+        ModelSource::Catalog(entry) => entry.hf_id.to_owned(),
+        ModelSource::Explicit(local) | ModelSource::BesideExe(local) => {
+            local.onnx.display().to_string()
+        }
+    };
+    tracing::info!(model = %model, source = %origin, "loading model");
+    let started = std::time::Instant::now();
+    let result = load_source(source, intra_threads);
+    let elapsed_ms = crate::logging::elapsed_ms(started);
+    match &result {
+        Ok(_) => tracing::info!(model = %model, elapsed_ms, "model loaded"),
+        Err(err) => tracing::error!(model = %model, elapsed_ms, error = %err, "model load failed"),
+    }
+    result
+}
+
+fn load_source(source: &ModelSource, intra_threads: usize) -> Result<Box<dyn ModelEngine>> {
     let threads = intra_threads.max(1);
     match source {
         ModelSource::Catalog(entry) => load_catalog(entry.id, threads),
@@ -66,12 +97,14 @@ fn load_catalog(id: &str, threads: usize) -> Result<Box<dyn ModelEngine>> {
 
 fn load_text(model: EmbeddingModel, _threads: usize) -> Result<Box<dyn ModelEngine>> {
     let options = InitOptions::new(model).with_show_download_progress(false);
-    let loaded = TextEmbedding::try_new(options).map_err(|err| Error::Inference(err.to_string()))?;
+    let loaded =
+        TextEmbedding::try_new(options).map_err(|err| Error::Inference(err.to_string()))?;
     Ok(Box::new(FastembedEngine::Text(loaded)))
 }
 
 fn load_rerank(_threads: usize) -> Result<Box<dyn ModelEngine>> {
-    let options = RerankInitOptions::new(RerankerModel::BGERerankerBase).with_show_download_progress(false);
+    let options =
+        RerankInitOptions::new(RerankerModel::BGERerankerBase).with_show_download_progress(false);
     let loaded = TextRerank::try_new(options).map_err(|err| Error::Inference(err.to_string()))?;
     Ok(Box::new(FastembedEngine::Rerank(loaded)))
 }
@@ -79,10 +112,19 @@ fn load_rerank(_threads: usize) -> Result<Box<dyn ModelEngine>> {
 fn load_local(root: &Path, task: ModelTask, _threads: usize) -> Result<Box<dyn ModelEngine>> {
     let onnx = locate_onnx(root)?;
     let tokenizer = read_tokenizer(root)?;
+    tracing::info!(path = %onnx.display(), "reading onnx");
+    let started = std::time::Instant::now();
     let weights = fs::read(&onnx)?;
+    tracing::info!(
+        path = %onnx.display(),
+        bytes = weights.len(),
+        elapsed_ms = crate::logging::elapsed_ms(started),
+        "onnx read"
+    );
     match task {
         ModelTask::Embed => {
-            let model = UserDefinedEmbeddingModel::new(weights, tokenizer).with_pooling(Pooling::Cls);
+            let model =
+                UserDefinedEmbeddingModel::new(weights, tokenizer).with_pooling(Pooling::Cls);
             let options = InitOptionsUserDefined::new();
             let loaded = TextEmbedding::try_new_from_user_defined(model, options)
                 .map_err(|err| Error::Inference(err.to_string()))?;

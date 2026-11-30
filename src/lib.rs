@@ -4,6 +4,7 @@ pub mod cache;
 pub mod cli;
 pub mod config;
 pub mod error;
+pub mod logging;
 pub mod registry;
 pub mod server;
 pub mod worker;

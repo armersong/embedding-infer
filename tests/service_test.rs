@@ -41,7 +41,11 @@ async fn http_embeddings_rerank_and_model_list() {
     let _ = fs::remove_dir_all(&root);
     let models = root.join("models");
     fs::create_dir_all(models.join("local-zh").join("onnx")).unwrap();
-    fs::write(models.join("local-zh").join("onnx").join("model.onnx"), b"x").unwrap();
+    fs::write(
+        models.join("local-zh").join("onnx").join("model.onnx"),
+        b"x",
+    )
+    .unwrap();
     fs::write(models.join("local-zh").join("tokenizer.json"), b"{}").unwrap();
     fs::write(models.join("flat.onnx"), b"x").unwrap();
 

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use poem::listener::TcpListener;
+use poem::listener::TcpAcceptor;
 use poem::middleware::AddData;
 use poem::web::{Data, Json};
 use poem::{get, handler, post, Endpoint, EndpointExt, Route, Server};
@@ -60,6 +60,28 @@ pub fn router(app: Arc<App>) -> impl Endpoint {
 }
 
 pub async fn serve(app: Arc<App>) -> Result<()> {
+    let models_dir = app
+        .config
+        .models_dir
+        .as_ref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "-".into());
+    let available = app.registry.list_names();
+    tracing::info!(
+        host = %app.config.host,
+        port = app.config.port,
+        models_dir = %models_dir,
+        available = available.len(),
+        preload = ?app.config.preload,
+        keep_alive_secs = app.config.keep_alive.as_secs(),
+        max_loaded_models = app.config.max_loaded_models,
+        max_batch_size = app.config.max_batch_size,
+        queue_capacity = app.config.queue_capacity,
+        cache_capacity = app.config.cache_capacity,
+        intra_threads = app.config.intra_threads,
+        "starting"
+    );
+    tracing::debug!(models = ?available, "available models");
     app.registry.preload()?;
     let reaper = Arc::clone(&app);
     tokio::spawn(async move {
@@ -70,10 +92,18 @@ pub async fn serve(app: Arc<App>) -> Result<()> {
     });
     let address = format!("{}:{}", app.config.host, app.config.port);
     let route = router(app);
-    Server::new(TcpListener::bind(address))
+    let listener = std::net::TcpListener::bind(&address)?;
+    listener.set_nonblocking(true)?;
+    let bound = listener.local_addr()?;
+    let acceptor = TcpAcceptor::from_std(listener)?;
+    tracing::info!(address = %bound, "listening");
+    Server::new_with_acceptor(acceptor)
         .run(route)
         .await
-        .map_err(Error::Io)
+        .map_err(|err| {
+            tracing::error!(address = %bound, error = %err, "server stopped");
+            Error::Io(err)
+        })
 }
 
 #[handler]
@@ -111,24 +141,32 @@ async fn embeddings(
     data: Data<&Arc<App>>,
     Json(req): Json<EmbeddingRequest>,
 ) -> Result<Json<crate::api::EmbeddingResponse>> {
-    let format = req.format()?;
-    let input_type = req.input_type()?;
+    let model_name = req.model.clone();
+    let format = req
+        .format()
+        .map_err(|err| reject("embeddings", &model_name, err))?;
+    let input_type = req
+        .input_type()
+        .map_err(|err| reject("embeddings", &model_name, err))?;
     let texts = req
         .input
-        .into_texts(data.config.max_inputs, data.config.max_input_bytes)?;
+        .into_texts(data.config.max_inputs, data.config.max_input_bytes)
+        .map_err(|err| reject("embeddings", &model_name, err))?;
     let app = Arc::clone(&data);
-    let model = req.model.clone();
+    let model = model_name.clone();
     let job_texts = texts.clone();
-    let vectors = tokio::task::spawn_blocking(move || embed_cached(&app, &model, &job_texts, input_type))
-        .await
-        .map_err(|err| Error::Inference(err.to_string()))??;
-    Ok(Json(build_embedding_response(
-        req.model,
-        &texts,
-        vectors,
-        format,
-        req.dimensions,
-    )?))
+    let vectors = tokio::task::spawn_blocking(move || {
+        embed_cached(&app, &model, &job_texts, input_type, "embeddings")
+    })
+    .await
+    .map_err(|err| {
+        let err = Error::Inference(err.to_string());
+        tracing::error!(op = "embeddings", model = %model_name, error = %err, "blocking task failed");
+        err
+    })??;
+    build_embedding_response(req.model, &texts, vectors, format, req.dimensions)
+        .map(Json)
+        .map_err(|err| reject("embeddings", &model_name, err))
 }
 
 #[handler]
@@ -136,16 +174,23 @@ async fn ollama_embed(
     data: Data<&Arc<App>>,
     Json(req): Json<OllamaEmbedRequest>,
 ) -> Result<Json<OllamaEmbedResponse>> {
+    let model_name = req.model.clone();
     let texts = req
         .input
-        .into_texts(data.config.max_inputs, data.config.max_input_bytes)?;
+        .into_texts(data.config.max_inputs, data.config.max_input_bytes)
+        .map_err(|err| reject("ollama", &model_name, err))?;
     let app = Arc::clone(&data);
-    let model = req.model.clone();
+    let model = model_name.clone();
     let job_texts = texts.clone();
-    let vectors =
-        tokio::task::spawn_blocking(move || embed_cached(&app, &model, &job_texts, InputType::Passage))
-            .await
-            .map_err(|err| Error::Inference(err.to_string()))??;
+    let vectors = tokio::task::spawn_blocking(move || {
+        embed_cached(&app, &model, &job_texts, InputType::Passage, "ollama")
+    })
+    .await
+    .map_err(|err| {
+        let err = Error::Inference(err.to_string());
+        tracing::error!(op = "ollama", model = %model_name, error = %err, "blocking task failed");
+        err
+    })??;
     Ok(Json(OllamaEmbedResponse {
         model: req.model,
         embeddings: vectors,
@@ -153,28 +198,74 @@ async fn ollama_embed(
 }
 
 #[handler]
-async fn rerank(data: Data<&Arc<App>>, Json(req): Json<RerankRequest>) -> Result<Json<crate::api::RerankResponse>> {
-    let documents: Vec<String> = req.documents.into_iter().map(|doc| doc.into_text()).collect();
-    check_texts(&documents, data.config.max_inputs, data.config.max_input_bytes)?;
-    if req.query.len() > data.config.max_input_bytes {
-        return Err(Error::TooLarge);
-    }
-    let app = Arc::clone(&data);
+async fn rerank(
+    data: Data<&Arc<App>>,
+    Json(req): Json<RerankRequest>,
+) -> Result<Json<crate::api::RerankResponse>> {
+    let started = std::time::Instant::now();
     let model = req.model.clone();
-    let query = req.query.clone();
-    let job_docs = documents.clone();
-    let scores = tokio::task::spawn_blocking(move || app.registry.rerank(&model, &query, &job_docs))
-        .await
-        .map_err(|err| Error::Inference(err.to_string()))??;
-    Ok(Json(build_rerank_response(
-        scores,
-        &documents,
-        req.top_n,
-        req.return_documents,
-    )?))
+    let inputs = req.documents.len();
+    let result = async {
+        let documents: Vec<String> = req
+            .documents
+            .into_iter()
+            .map(|doc| doc.into_text())
+            .collect();
+        check_texts(
+            &documents,
+            data.config.max_inputs,
+            data.config.max_input_bytes,
+        )?;
+        if req.query.len() > data.config.max_input_bytes {
+            return Err(Error::TooLarge);
+        }
+        let app = Arc::clone(&data);
+        let query = req.query.clone();
+        let job_model = req.model.clone();
+        let job_docs = documents.clone();
+        let scores =
+            tokio::task::spawn_blocking(move || app.registry.rerank(&job_model, &query, &job_docs))
+                .await
+                .map_err(|err| Error::Inference(err.to_string()))??;
+        Ok(Json(build_rerank_response(
+            scores,
+            &documents,
+            req.top_n,
+            req.return_documents,
+        )?))
+    }
+    .await;
+    log_request("rerank", &model, inputs, started, &result);
+    result
 }
 
-fn embed_cached(app: &App, model: &str, texts: &[String], input_type: InputType) -> Result<Vec<Vec<f32>>> {
+fn reject(op: &'static str, model: &str, err: Error) -> Error {
+    tracing::warn!(op, model, error = %err, "request rejected");
+    err
+}
+
+fn log_request<T>(
+    op: &'static str,
+    model: &str,
+    inputs: usize,
+    started: std::time::Instant,
+    result: &Result<T>,
+) {
+    let elapsed_ms = crate::logging::elapsed_ms(started);
+    match result {
+        Ok(_) => tracing::info!(op, model, inputs, elapsed_ms, "request"),
+        Err(err) => tracing::warn!(op, model, inputs, elapsed_ms, error = %err, "request failed"),
+    }
+}
+
+fn embed_cached(
+    app: &App,
+    model: &str,
+    texts: &[String],
+    input_type: InputType,
+    op: &'static str,
+) -> Result<Vec<Vec<f32>>> {
+    let started = std::time::Instant::now();
     let mut out = vec![None; texts.len()];
     let mut pending_index = Vec::new();
     let mut pending_text = Vec::new();
@@ -187,19 +278,59 @@ fn embed_cached(app: &App, model: &str, texts: &[String], input_type: InputType)
             pending_text.push(text.clone());
         }
     }
-    if !pending_text.is_empty() {
-        let fresh = app.registry.embed(model, &pending_text, input_type)?;
-        for (index, vector) in pending_index.into_iter().zip(fresh) {
-            app.cache
-                .insert(cache_key(model, input_type, &texts[index]), vector.clone());
-            out[index] = Some(vector);
+    let computed = pending_text.len();
+    let cache_hits = texts.len() - computed;
+    let result = (|| {
+        if !pending_text.is_empty() {
+            let fresh = app.registry.embed(model, &pending_text, input_type)?;
+            for (index, vector) in pending_index.into_iter().zip(fresh) {
+                app.cache
+                    .insert(cache_key(model, input_type, &texts[index]), vector.clone());
+                out[index] = Some(vector);
+            }
+        }
+        out.into_iter()
+            .map(|item| item.ok_or_else(|| Error::Inference("missing embedding".into())))
+            .collect::<Result<Vec<_>>>()
+    })();
+    let elapsed_ms = crate::logging::elapsed_ms(started);
+    match &result {
+        Ok(vectors) => {
+            let dim = vectors.first().map(Vec::len).unwrap_or(0);
+            tracing::info!(
+                op,
+                model,
+                input_type = ?input_type,
+                inputs = texts.len(),
+                cache_hits,
+                computed,
+                dim,
+                elapsed_ms,
+                "request"
+            );
+        }
+        Err(err) => {
+            tracing::warn!(
+                op,
+                model,
+                input_type = ?input_type,
+                inputs = texts.len(),
+                cache_hits,
+                computed,
+                elapsed_ms,
+                error = %err,
+                "request failed"
+            );
         }
     }
-    out.into_iter()
-        .map(|item| item.ok_or_else(|| Error::Inference("missing embedding".into())))
-        .collect()
+    result
 }
 
-pub fn embed_blocking(app: &App, model: &str, texts: &[String], input_type: InputType) -> Result<Vec<Vec<f32>>> {
-    embed_cached(app, model, texts, input_type)
+pub fn embed_blocking(
+    app: &App,
+    model: &str,
+    texts: &[String],
+    input_type: InputType,
+) -> Result<Vec<Vec<f32>>> {
+    embed_cached(app, model, texts, input_type, "cli")
 }

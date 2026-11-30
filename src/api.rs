@@ -74,8 +74,9 @@ fn default_format() -> String {
 
 impl EmbeddingRequest {
     pub fn format(&self) -> Result<EncodingFormat> {
-        EncodingFormat::parse(&self.encoding_format)
-            .ok_or_else(|| Error::Invalid(format!("unknown encoding_format {}", self.encoding_format)))
+        EncodingFormat::parse(&self.encoding_format).ok_or_else(|| {
+            Error::Invalid(format!("unknown encoding_format {}", self.encoding_format))
+        })
     }
 
     pub fn input_type(&self) -> Result<InputType> {
@@ -336,7 +337,9 @@ pub fn f32s_to_base64(values: &[f32]) -> String {
 pub fn base64_to_f32s(text: &str) -> Result<Vec<f32>> {
     let bytes = decode_base64(text)?;
     if bytes.len() % 4 != 0 {
-        return Err(Error::Invalid("base64 payload is not float32 aligned".into()));
+        return Err(Error::Invalid(
+            "base64 payload is not float32 aligned".into(),
+        ));
     }
     Ok(bytes
         .as_chunks::<4>()
@@ -351,7 +354,9 @@ fn encode_base64(bytes: &[u8]) -> String {
     let mut out = String::new();
     let mut index = 0;
     while index + 3 <= bytes.len() {
-        let n = ((bytes[index] as u32) << 16) | ((bytes[index + 1] as u32) << 8) | bytes[index + 2] as u32;
+        let n = ((bytes[index] as u32) << 16)
+            | ((bytes[index + 1] as u32) << 8)
+            | bytes[index + 2] as u32;
         out.push(TABLE[((n >> 18) & 63) as usize] as char);
         out.push(TABLE[((n >> 12) & 63) as usize] as char);
         out.push(TABLE[((n >> 6) & 63) as usize] as char);

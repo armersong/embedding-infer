@@ -38,7 +38,8 @@ impl Worker {
         let (tx, rx) = sync_channel(queue_capacity.max(1));
         let closed = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&closed);
-        let thread = thread::spawn(move || run_loop(engine.as_mut(), rx, flag, max_batch.max(1), window));
+        let thread =
+            thread::spawn(move || run_loop(engine.as_mut(), rx, flag, max_batch.max(1), window));
         Self {
             tx,
             closed,
@@ -80,8 +81,14 @@ impl Worker {
         }
         match self.tx.try_send(job) {
             Ok(()) => Ok(()),
-            Err(TrySendError::Full(_)) => Err(Error::Busy),
-            Err(TrySendError::Disconnected(_)) => Err(Error::Inference("worker stopped".into())),
+            Err(TrySendError::Full(_)) => {
+                tracing::warn!("worker queue full");
+                Err(Error::Busy)
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                tracing::error!("worker stopped");
+                Err(Error::Inference("worker stopped".into()))
+            }
         }
     }
 }
@@ -169,12 +176,26 @@ fn run_embeds(engine: &mut dyn ModelEngine, jobs: Vec<EmbedJob>) {
         counts.push(texts.len());
         flat.extend(texts.iter().cloned());
     }
+    let started = Instant::now();
     let inferred = engine.embed(&flat);
+    let elapsed_ms = crate::logging::elapsed_ms(started);
+    match &inferred {
+        Ok(_) => tracing::debug!(
+            jobs = jobs.len(),
+            texts = flat.len(),
+            elapsed_ms,
+            "embed batch"
+        ),
+        Err(err) => {
+            tracing::error!(jobs = jobs.len(), texts = flat.len(), elapsed_ms, error = %err, "embed batch failed");
+        }
+    }
     let mut offset = 0;
     for ((_, reply), count) in jobs.into_iter().zip(counts) {
         let result = match &inferred {
             Ok(all) => {
                 if offset + count > all.len() {
+                    tracing::error!(offset, count, total = all.len(), "short embedding batch");
                     Err(Error::Inference("short embedding batch".into()))
                 } else {
                     Ok(all[offset..offset + count].to_vec())
@@ -199,7 +220,8 @@ mod tests {
         let source = ModelSource::Catalog(find_catalog("bge-small-en").unwrap());
         let engine = deterministic_factory(&source, 1).unwrap();
         let worker = Worker::spawn(engine, 8, Duration::from_millis(200), 16);
-        let receivers = ["alpha", "beta", "gamma"].map(|text| worker.embed(vec![text.into()]).unwrap());
+        let receivers =
+            ["alpha", "beta", "gamma"].map(|text| worker.embed(vec![text.into()]).unwrap());
         let vectors: Vec<_> = receivers
             .into_iter()
             .map(|rx| rx.blocking_recv().unwrap().unwrap())
@@ -232,7 +254,9 @@ mod tests {
     fn worker_returns_busy_when_the_queue_is_full() {
         let pair = Arc::new((Mutex::new(false), Condvar::new()));
         let worker = Worker::spawn(
-            Box::new(Gate { pair: Arc::clone(&pair) }),
+            Box::new(Gate {
+                pair: Arc::clone(&pair),
+            }),
             1,
             Duration::from_millis(1),
             1,
