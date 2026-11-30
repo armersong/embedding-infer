@@ -90,3 +90,4 @@ CLI：serve 接受端口、preload、keep_alive、max_loaded_models 与 models-d
 ## 相关文档
 
 - [实施计划](../plans/rust-embed-engine/PLAN.md)
+- [GGUF 推理后端](002-gguf-backend.md)
