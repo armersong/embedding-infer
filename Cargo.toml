@@ -1,0 +1,16 @@
+[package]
+name = "rust-embed-engine"
+version = "0.1.0"
+edition = "2021"
+description = "Small OpenAI-compatible embedding and rerank service"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+fastembed = "=4.9.1"
+poem = { version = "3", features = ["test"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
