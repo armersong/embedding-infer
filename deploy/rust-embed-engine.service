@@ -1,0 +1,14 @@
+[Unit]
+Description=Rust embedding and rerank service
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/media/data/home/projects/rust/ai/embedding-infer
+ExecStart=/media/data/home/projects/rust/ai/embedding-infer/target/release/rust-embed-engine serve --host 127.0.0.1 --port 11435 --models-dir /media/data/home/projects/rust/ai/embedding-infer/models --preload bge-m3
+Environment=RUST_LOG=warn,rust_embed_engine=info
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

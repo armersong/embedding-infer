@@ -91,6 +91,16 @@ curl http://127.0.0.1:11435/v1/models
 
 运行日志写到 stderr，不进 stdout。默认 `warn,rust_embed_engine=info`。`RUST_LOG=debug` 会多打批大小；`RUST_LOG=rust_embed_engine=debug` 只打开本服务的 debug。健康检查和模型列表不打请求日志。
 
+用户级 systemd 单元是 `deploy/rust-embed-engine.service`。它监听 `127.0.0.1:11435`，预加载 `models/bge-m3`，日志进 journal。
+
+```bash
+mkdir -p ~/.config/systemd/user
+ln -sfn "$PWD/deploy/rust-embed-engine.service" ~/.config/systemd/user/rust-embed-engine.service
+systemctl --user daemon-reload
+systemctl --user enable --now rust-embed-engine.service
+journalctl --user -u rust-embed-engine.service -f
+```
+
 ONNX 会话线程数由 fastembed 按机器并行度设置。`intra_threads` 只用来限制本进程同时常驻的模型槽位。
 
 ## 给其他 agent
